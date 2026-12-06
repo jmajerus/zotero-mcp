@@ -35,7 +35,7 @@ from zotero_mcp.html_metadata import (
     EmbeddedMetadata,
     extract_embedded_metadata,
 )
-from zotero_mcp.identifiers import doi_match_key, metadata_match_keys
+from zotero_mcp.identifiers import doi_match_key, metadata_match_keys, normalize_doi
 from zotero_mcp.tools import _helpers
 
 # Accessed as _helpers.X so that monkeypatch/mock on the module attribute works.
@@ -5226,7 +5226,11 @@ def _attach_linked_file(write_zot, item_key, display_name, file_path, ctx):
         "counts against Zotero storage unless WebDAV is set up; 'linked' "
         "links the file where it is (file_path only, nothing copied). Skips "
         "the upload when the item already has the same file. Returns the "
-        "attachment key."
+        "attachment key. open_access=True (with neither file_path nor url): "
+        "find the item's open-access PDF from its DOI, through the sources "
+        "zotero_add_item uses (Unpaywall, OpenAlex, arXiv, Semantic Scholar, "
+        "PubMed Central), and attach it; for an item already in the library "
+        "with no PDF. Does nothing when the item already has a PDF."
     ),
 )
 @with_zotero_api_lock
@@ -5237,6 +5241,7 @@ def attach_file(
     filename: str | None = None,
     *,
     link_mode: str = "import",
+    open_access: bool = False,
     ctx: Context,
 ) -> str:
     try:
@@ -5245,8 +5250,13 @@ def attach_file(
         return str(e)
 
     try:
-        if bool(file_path) == bool(url):
-            return "Error: Provide exactly one of file_path or url."
+        if open_access:
+            if file_path or url:
+                return "Error: open_access=True finds the PDF itself; give neither file_path nor url."
+            if link_mode != "import":
+                return "Error: open_access=True imports the PDF; leave link_mode as 'import'."
+        elif bool(file_path) == bool(url):
+            return "Error: Provide exactly one of file_path or url (or open_access=True)."
         if link_mode not in ("import", "linked"):
             return "Error: link_mode must be 'import' or 'linked'."
         if link_mode == "linked" and url:
@@ -5266,6 +5276,9 @@ def attach_file(
                 f"Error: '{item_key}' has itemType '{item_type}', not a "
                 f"regular item — attachments must go on the parent item.{hint}"
             )
+
+        if open_access:
+            return _attach_open_access(write_zot, item_key, item_data, ctx)
 
         if filename:
             # Strip any path components from a caller-supplied name.
@@ -5311,6 +5324,55 @@ def attach_file(
     except Exception as e:
         ctx.error(f"Error attaching file: {e}")
         return f"Error attaching file: {e}"
+
+
+def _item_doi(item_data):
+    """The item's DOI: its DOI field, else a ``DOI:`` line in Extra."""
+    doi = (item_data.get("DOI") or "").strip()
+    if not doi:
+        m = re.search(r"^DOI:\s*(\S+)", item_data.get("extra") or "", re.I | re.M)
+        doi = m.group(1) if m else ""
+    return normalize_doi(doi) if doi else None
+
+
+def _existing_pdf_key(write_zot, item_key):
+    """The key of the item's stored or linked PDF attachment, if it has one."""
+    for child in write_zot.children(item_key) or []:
+        data = child.get("data") or {}
+        if data.get("itemType") == "attachment" and data.get("contentType") == "application/pdf" and not data.get("deleted"):
+            return child.get("key") or data.get("key")
+    return None
+
+
+def _attach_open_access(write_zot, item_key, item_data, ctx):
+    """Find and attach an open-access PDF for an existing item, by its DOI.
+
+    The same cascade zotero_add_item runs for a new item, so an item filed
+    without a PDF (or before one was free) can get one later.
+    """
+    doi = _item_doi(item_data)
+    if not doi:
+        return f"Error: '{item_key}' has no DOI to look up an open-access PDF by."
+    existing = _existing_pdf_key(write_zot, item_key)
+    if existing:
+        return f"'{item_key}' already has a PDF attachment ({existing}); nothing attached."
+
+    crossref_metadata = None
+    resp, _err = _crossref_get(
+        f"https://api.crossref.org/works/{doi}", {"mailto": _crossref_mailto()}, ctx, 15
+    )
+    if resp is not None and resp.ok:
+        with contextlib.suppress(ValueError):
+            crossref_metadata = resp.json().get("message")
+
+    try:
+        status = _helpers._try_attach_oa_pdf(
+            write_zot, item_key, doi, ctx, crossref_metadata=crossref_metadata,
+            attach_mode="required", pages=item_data.get("pages"),
+        )
+    except _helpers.OaPdfRequiredError as e:
+        return f"No PDF attached to '{item_key}' (DOI {doi}): {e}"
+    return f"'{item_key}' (DOI {doi}): {status}"
 
 
 def _attach_from_url(write_zot, item_key, url, filename, ctx):
