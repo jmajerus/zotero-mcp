@@ -72,6 +72,11 @@ class _FakeChromaClient:
     def truncate_text(self, text, max_tokens=None):
         return text
 
+    def read_error(self):
+
+        return None
+
+
     def get_existing_ids(self, ids):
         return {i for i in ids if i in self._docs}
 
@@ -246,7 +251,7 @@ def _build_multilib_db(db_path):
         );
         CREATE TABLE itemDataValues (valueID INTEGER PRIMARY KEY, value TEXT);
         CREATE TABLE itemNotes (itemID INT, parentItemID INT, note TEXT);
-        CREATE TABLE itemCreators (itemID INT, creatorID INT);
+        CREATE TABLE itemCreators (itemID INT, creatorID INT, orderIndex INT);
         CREATE TABLE creators (creatorID INTEGER PRIMARY KEY, firstName TEXT, lastName TEXT);
         CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
         """

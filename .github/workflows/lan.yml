@@ -42,8 +42,8 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest pytest-timeout "fastmcp<4" pyzotero python-dotenv "pdf-inspector==0.2.6" markdownify chromadb unidecode "bibtexparser>=1.4,<2" tiktoken pymupdf
-          python -m pip install -e . --no-deps
+          # The package's own declared dependencies, then what the tests import besides.
+          python -m pip install -e . pytest pytest-timeout chromadb tiktoken pymupdf
 
       - name: Run tests
         run: pytest -q --ignore=tests/test_lifespan.py

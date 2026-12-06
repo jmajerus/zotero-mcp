@@ -57,6 +57,11 @@ class FakeChromaClient:
     def truncate_text(self, text, max_tokens=None):
         return text
 
+    def read_error(self):
+
+        return None
+
+
     def get_existing_ids(self, ids):
         return {i for i in ids if i in self._metas}
 
@@ -82,9 +87,6 @@ class FakeChromaClient:
         self.added.append((list(documents), list(metadatas), list(ids)))
         for i, m in zip(ids, metadatas):
             self._metas[i] = dict(m)
-
-    def add_documents(self, documents, metadatas, ids):
-        self.upsert_documents(documents, metadatas, ids)
 
     def delete_documents(self, ids):
         self.deleted.extend(list(ids))

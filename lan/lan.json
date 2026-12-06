@@ -1,9 +1,7 @@
 {
   "upstream": "https://github.com/54yyyu/zotero-mcp.git",
-  "base": "v0.15.1",
+  "base": "v0.17.5",
   "branches": [
-    { "name": "fix/citekey-web-mode-scan", "note": "upstream PR #740" },
-    { "name": "fix/csl-creator-roles", "note": "PR held until #740 is acknowledged" },
-    { "name": "feat/attach-open-access", "note": "open_access on zotero_attach_file, for papers-mcp; upstream PR candidate" }
+    { "name": "feat/attach-open-access", "note": "open_access on zotero_attach_file, PMC open data first, for papers-mcp; upstream PR candidate" }
   ]
 }
