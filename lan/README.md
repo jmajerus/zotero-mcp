@@ -20,7 +20,7 @@ from the default branch.
   service, health-checks it (MCP answers, write credentials are set, and a
   known citekey resolves in web mode), and reinstalls the previous commit if
   the check fails. `--no-build` deploys the current `lan` commit; `--sha
-  <commit>` deploys a given tested one. It needs `gh` signed in, the server's
+  <commit>` deploys a given tested one; `--check` only runs the health check. It needs `gh` signed in, the server's
   SSH host key already known, and `AUTHORING_DEPLOY_PASSWORD` in the
   environment or in `lan/.env` (gitignored). It moved here from
   concept-clusters on 2026-12-06.

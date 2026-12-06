@@ -2,14 +2,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { citekeyOwner, installScript, parseArgs, parseInstallOutput, remoteCommand } from "./deploy.mjs";
+import { capabilitiesProblem, citekeyOwner, installScript, parseArgs, parseInstallOutput, remoteCommand } from "./deploy.mjs";
 
 const SHA = "044d2678d87f4ab3d4296c94d50302dc7dd26da1";
 
 test("arguments: build by default; --sha takes only a full commit and skips the build", () => {
-  assert.deepEqual(parseArgs([]), { help: false, build: true, sha: null });
+  assert.deepEqual(parseArgs([]), { help: false, build: true, sha: null, check: false });
+  assert.equal(parseArgs(["--check"]).check, true);
   assert.equal(parseArgs(["--no-build"]).build, false);
-  assert.deepEqual(parseArgs(["--sha", SHA]), { help: false, build: false, sha: SHA });
+  assert.deepEqual(parseArgs(["--sha", SHA]), { help: false, build: false, sha: SHA, check: false });
   assert.throws(() => parseArgs(["--sha", "044d267"]), /40-character/);
   assert.throws(() => parseArgs(["--pr", "3"]), /Unknown argument/);
 });
@@ -38,4 +39,12 @@ test("the health check reads the citekey's item key", () => {
   assert.equal(citekeyOwner("# Item\n**Item Key:** `6ZTKCEUQ`\n**Title:** The Future of Power"), "6ZTKCEUQ");
   assert.equal(citekeyOwner("No item found with citation key 'x'"), null);
   assert.equal(citekeyOwner("something else"), "unknown");
+});
+
+test("the health check wants web mode with credentials", () => {
+  const web = "# Zotero write capabilities\n\n**Mode:** web — Web API — reads and writes both go through zotero.org.\n\n- Web API credentials: set";
+  assert.equal(capabilitiesProblem(web), null);
+  assert.match(capabilitiesProblem(web.replace("**Mode:** web", "**Mode:** hybrid")), /hybrid mode, not web/);
+  assert.match(capabilitiesProblem(web.replace("credentials: set", "credentials: not set")), /no write credentials/);
+  assert.match(capabilitiesProblem("no mode line"), /unknown mode/);
 });

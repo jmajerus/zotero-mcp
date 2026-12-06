@@ -4,7 +4,7 @@
 // service, health-checks it, and reinstalls the previous commit if the check
 // fails. Node 22, no dependencies. See README.md beside it.
 //
-//   node lan/deploy.mjs [--no-build] [--sha <commit>]
+//   node lan/deploy.mjs [--no-build] [--sha <commit>] [--check]
 //
 // Needs `gh` signed in, SSH to authoring@zotero-mcp.localdomain with its host
 // key already known, and AUTHORING_DEPLOY_PASSWORD (the shared authoring
@@ -30,21 +30,23 @@ export const HEALTH_CITEKEY = { citekey: "nye2011future", itemKey: "6ZTKCEUQ" };
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-export const USAGE = `Usage: node lan/deploy.mjs [--no-build] [--sha <commit>]
+export const USAGE = `Usage: node lan/deploy.mjs [--no-build] [--sha <commit>] [--check]
 
 Runs the fork's LAN build, installs the tested lan commit on the Zotero MCP
 server, restarts it, and health-checks it, reinstalling the previous commit
 if the check fails.
 
   --no-build      deploy the current lan commit without rebuilding it first
-  --sha <commit>  deploy this commit instead (it must carry a ${LAN_STATUS} success)`;
+  --sha <commit>  deploy this commit instead (it must carry a ${LAN_STATUS} success)
+  --check         only health-check the running server; change nothing`;
 
 export function parseArgs(argv) {
-  const args = { help: false, build: true, sha: null };
+  const args = { help: false, build: true, sha: null, check: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") args.help = true;
     else if (arg === "--no-build") args.build = false;
+    else if (arg === "--check") args.check = true;
     else if (arg === "--sha") {
       args.sha = assertCommit(argv[++i] || "");
       args.build = false;
@@ -97,6 +99,14 @@ export function remoteCommand(script) {
 export function parseInstallOutput(output) {
   const value = key => String(output).match(new RegExp(`^${key}=([0-9a-f]*)$`, "m"))?.[1] ?? null;
   return { previous: value("previous") || null, installed: value("installed") };
+}
+
+/** Why zotero_write_capabilities' answer isn't a web-mode server that can write, or null when it is. */
+export function capabilitiesProblem(text) {
+  const mode = text.match(/\*\*Mode:\*\*\s*([a-z]+)/i)?.[1]?.toLowerCase();
+  if (mode !== "web") return `the server is in ${mode || "an unknown"} mode, not web`;
+  if (!/credentials:\s*set/i.test(text)) return "the server reports no write credentials";
+  return null;
 }
 
 /** The item key in zotero_search_by_citation_key's answer, or null when nothing has the citekey. */
@@ -169,11 +179,15 @@ function install(sha) {
 /** Calls one MCP tool over streamable HTTP: initialize, then tools/call, reading JSON or SSE answers. */
 async function mcpCalls(url, calls) {
   let session = null;
+  let protocol = null; // negotiated at initialize, sent on every request after it
   let id = 0;
   const post = async (body) => {
     const res = await fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(session ? { "mcp-session-id": session } : {}) },
+      headers: {
+        "content-type": "application/json", accept: "application/json, text/event-stream",
+        ...(session ? { "mcp-session-id": session } : {}), ...(protocol ? { "mcp-protocol-version": protocol } : {})
+      },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(60_000)
     });
@@ -189,7 +203,8 @@ async function mcpCalls(url, calls) {
     if (answer.error) throw new Error(`MCP error: ${answer.error.message}`);
     return answer.result;
   };
-  await post({ jsonrpc: "2.0", id: ++id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "zotero-lan-deploy", version: "1" } } });
+  const init = await post({ jsonrpc: "2.0", id: ++id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "zotero-lan-deploy", version: "1" } } });
+  protocol = init.protocolVersion || "2025-06-18";
   await post({ jsonrpc: "2.0", method: "notifications/initialized" });
   const out = [];
   for (const [name, args] of calls) {
@@ -198,21 +213,22 @@ async function mcpCalls(url, calls) {
     if (result.isError) throw new Error(`${name}: ${text}`);
     out.push(text);
   }
-  if (session) await fetch(url, { method: "DELETE", headers: { "mcp-session-id": session } }).catch(() => {});
+  if (session) await fetch(url, { method: "DELETE", headers: { "mcp-session-id": session, ...(protocol ? { "mcp-protocol-version": protocol } : {}) } }).catch(() => {});
   return out;
 }
 
-// The server answers MCP, can write, and finds a citekey in web mode.
-async function healthy() {
+// The server answers MCP, is in web mode with write credentials, and finds a citekey.
+async function healthy({ attempts = 12 } = {}) {
   let lastError = null;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    await sleep(5000);
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempts > 1) await sleep(5000);
     try {
       const [capabilities, found] = await mcpCalls(process.env.ZOTERO_MCP_URL || MCP_URL, [
         ["zotero_write_capabilities", {}],
         ["zotero_search_by_citation_key", { citekey: HEALTH_CITEKEY.citekey }]
       ]);
-      if (!/credentials:\s*set/i.test(capabilities)) throw new Error("the server reports no write credentials");
+      const problem = capabilitiesProblem(capabilities);
+      if (problem) throw new Error(problem);
       const owner = citekeyOwner(found);
       if (owner !== HEALTH_CITEKEY.itemKey) throw new Error(`citekey ${HEALTH_CITEKEY.citekey} resolved to ${owner || "nothing"}`);
       return true;
@@ -227,6 +243,10 @@ async function healthy() {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) return console.log(USAGE);
+  if (args.check) {
+    if (!(await healthy({ attempts: 1 }))) throw new Error("The server is unhealthy.");
+    return console.log("Zotero MCP is healthy.");
+  }
   const envFile = join(here, ".env");
   if (!process.env.AUTHORING_DEPLOY_PASSWORD && existsSync(envFile)) process.loadEnvFile(envFile);
   if (!process.env.AUTHORING_DEPLOY_PASSWORD) throw new Error("AUTHORING_DEPLOY_PASSWORD is required, in the environment or lan/.env.");
@@ -239,8 +259,15 @@ async function main() {
   try {
     ({ previous } = await install(sha));
   } catch (error) {
+    // A healthy server now proves nothing: the install may have stopped before the restart, leaving the old
+    // code running. Put the previous commit back if the install got as far as reporting one, and fail.
     previous = error.previous;
     console.error(error.message);
+    if (previous && previous !== sha) {
+      console.error(`Reinstalling ${previous.slice(0, 12)}.`);
+      await install(previous);
+    }
+    throw new Error(`${sha.slice(0, 12)} is not deployed: its install failed.${await healthy() ? " The server is healthy on the previous code." : " The server is unhealthy."}`);
   }
   if (await healthy()) {
     console.log(`Zotero MCP is healthy on ${sha.slice(0, 12)}${previous && previous !== sha ? ` (was ${previous.slice(0, 12)})` : ""}.`);

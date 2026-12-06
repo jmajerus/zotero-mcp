@@ -49,7 +49,8 @@ jobs:
         run: pytest -q --ignore=tests/test_lifespan.py
 
       - name: Test the deploy script
-        run: node --test lan/deploy.test.mjs
+        # From the copy taken before the lan checkout, which has no lan/ tooling.
+        run: node --test "$RUNNER_TEMP/lan-tooling/deploy.test.mjs"
 
       - name: Push lan
         if: steps.rebuild.outputs.unchanged == 'false'
