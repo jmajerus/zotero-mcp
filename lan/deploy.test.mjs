@@ -1,0 +1,41 @@
+// node --test lan/deploy.test.mjs  (run by the LAN build)
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { citekeyOwner, installScript, parseArgs, parseInstallOutput, remoteCommand } from "./deploy.mjs";
+
+const SHA = "044d2678d87f4ab3d4296c94d50302dc7dd26da1";
+
+test("arguments: build by default; --sha takes only a full commit and skips the build", () => {
+  assert.deepEqual(parseArgs([]), { help: false, build: true, sha: null });
+  assert.equal(parseArgs(["--no-build"]).build, false);
+  assert.deepEqual(parseArgs(["--sha", SHA]), { help: false, build: false, sha: SHA });
+  assert.throws(() => parseArgs(["--sha", "044d267"]), /40-character/);
+  assert.throws(() => parseArgs(["--pr", "3"]), /Unknown argument/);
+});
+
+test("the install script installs the fork at the commit and is valid bash", () => {
+  const script = installScript({ sha: SHA });
+  assert.throws(() => installScript({ sha: "main; rm -rf /" }), /40-character/);
+  assert.match(script, /git\+https:\/\/github\.com\/jmajerus\/zotero-mcp\.git@\$sha/);
+  assert.equal(spawnSync("bash", ["-n", "-c", script]).status, 0);
+});
+
+test("the remote command calls sudo once and decodes back to the script", () => {
+  const script = installScript({ sha: SHA });
+  const command = remoteCommand(script);
+  assert.equal(command.match(/sudo/g).length, 1);
+  assert.equal(Buffer.from(command.match(/printf %s '([^']+)'/)[1], "base64").toString("utf8"), script);
+});
+
+test("the install output names the previous and installed commits", () => {
+  assert.deepEqual(parseInstallOutput(`previous=b767fe1eff8735b79b4a10240f838f2a8fbe5a0f\nDeploying\ninstalled=${SHA}\n`),
+    { previous: "b767fe1eff8735b79b4a10240f838f2a8fbe5a0f", installed: SHA });
+  assert.deepEqual(parseInstallOutput("previous=\n"), { previous: null, installed: null });
+});
+
+test("the health check reads the citekey's item key", () => {
+  assert.equal(citekeyOwner("# Item\n**Item Key:** `6ZTKCEUQ`\n**Title:** The Future of Power"), "6ZTKCEUQ");
+  assert.equal(citekeyOwner("No item found with citation key 'x'"), null);
+  assert.equal(citekeyOwner("something else"), "unknown");
+});

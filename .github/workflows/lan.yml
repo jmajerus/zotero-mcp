@@ -48,6 +48,9 @@ jobs:
       - name: Run tests
         run: pytest -q --ignore=tests/test_lifespan.py
 
+      - name: Test the deploy script
+        run: node --test lan/deploy.test.mjs
+
       - name: Push lan
         if: steps.rebuild.outputs.unchanged == 'false'
         run: git push --force origin lan

@@ -14,10 +14,16 @@ from the default branch.
   branches, runs the tests, and only then pushes it and marks the commit
   with a `lan/tests` success status. A branch that no longer merges cleanly
   fails the build and leaves `lan` where it was.
-- **Deploy** from the concept-clusters checkout with
-  `npm run zotero:deploy`. It runs this workflow, waits for it, installs
-  the tested `lan` commit into the server's venv, restarts the service,
-  health-checks it, and reinstalls the previous commit if the check fails.
+- **Deploy** with `node lan/deploy.mjs` (Node 22, no dependencies). It runs
+  this workflow, waits for it, installs the tested `lan` commit into the
+  server's venv over SSH as `authoring` (one `sudo` call), restarts the
+  service, health-checks it (MCP answers, write credentials are set, and a
+  known citekey resolves in web mode), and reinstalls the previous commit if
+  the check fails. `--no-build` deploys the current `lan` commit; `--sha
+  <commit>` deploys a given tested one. It needs `gh` signed in, the server's
+  SSH host key already known, and `AUTHORING_DEPLOY_PASSWORD` in the
+  environment or in `lan/.env` (gitignored). It moved here from
+  concept-clusters on 2026-12-06.
 
 Upstream's `release.yml` and `docker.yml` are removed here (and disabled in
 the fork's Actions settings) so the fork never tries to publish to PyPI or
