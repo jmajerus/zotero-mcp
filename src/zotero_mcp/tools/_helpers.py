@@ -2574,6 +2574,30 @@ def _try_semantic_scholar(doi, ctx):
         return None
 
 
+_PMC_OPEN_DATA = "https://pmc-oa-opendata.s3.amazonaws.com/"
+
+
+def _pmc_open_data_pdfs(pmcid, ctx):
+    """PDF URLs for ``pmcid`` in PMC's open-access dataset on AWS, newest
+    version first; empty when the article isn't in the open-access subset."""
+    try:
+        resp = requests.get(
+            _PMC_OPEN_DATA,
+            params={"list-type": "2", "prefix": f"{pmcid}."},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return []
+        keys = re.findall(
+            rf"<Key>({re.escape(pmcid)}\.(\d+)/[^<]+\.pdf)</Key>", resp.text
+        )
+    except Exception as e:
+        ctx.info(f"PMC open data lookup failed: {e}")
+        return []
+    keys.sort(key=lambda k: int(k[1]), reverse=True)
+    return [_PMC_OPEN_DATA + key for key, _version in keys]
+
+
 def _try_pmc(doi, ctx):
     """Try PubMed Central for a free PDF via DOI-to-PMCID conversion."""
     try:
@@ -2595,7 +2619,13 @@ def _try_pmc(doi, ctx):
             return None
 
         ctx.info(f"PMC: found PMCID {pmcid}")
-        return f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/pdf/"
+        # PMC's article pages now answer scripted requests with a browser
+        # check, not the PDF. Its open-access subset is also published on
+        # AWS (the PMC Article Datasets, bucket pmc-oa-opendata), which
+        # serves the PDF itself; try that first, then the article page.
+        return _pmc_open_data_pdfs(pmcid, ctx) + [
+            f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/pdf/"
+        ]
 
     except Exception as e:
         ctx.info(f"PMC lookup failed: {e}")
