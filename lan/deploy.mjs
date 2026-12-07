@@ -34,6 +34,11 @@ export const HEALTH_CITEKEY = { citekey: "nye2011future", itemKey: "6ZTKCEUQ" };
 export const SKILLS_TOOLS_URL = "https://raw.githubusercontent.com/jmajerus/authoring-skills/main/tools-used.json";
 // Tools papers-mcp's filings call (its file_paper and the open-access attach), and the health check's own.
 export const ALSO_REQUIRED = ["zotero_add_item", "zotero_attach_file", "zotero_search_by_citation_key", "zotero_write_capabilities"];
+// The citekey-aliases job (feat/citekey-aliases): an hourly timer on the server that adds the old citekeys
+// holdings-mcp reports to each item's Extra tex.ids. It runs as a dry run, logging what it would add, until
+// this is true. The owner turns it on after reading a dry run's log (journalctl -u zotero-citekey-aliases.service).
+export const CITEKEY_ALIASES_APPLY = false;
+export const ALIASES_UNIT = "zotero-citekey-aliases";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -71,7 +76,7 @@ function assertCommit(sha) {
  * The install, run as root on the server. Prints previous=<commit> before
  * installing and installed=<commit> once the service is active again.
  */
-export function installScript({ sha, fork = FORK, venv = VENV, service = SERVICE }) {
+export function installScript({ sha, fork = FORK, venv = VENV, service = SERVICE, aliasesApply = CITEKEY_ALIASES_APPLY }) {
   assertCommit(sha);
   return [
     "set -euo pipefail",
@@ -93,8 +98,63 @@ export function installScript({ sha, fork = FORK, venv = VENV, service = SERVICE
     `systemctl restart '${service}'`,
     `for _ in $(seq 1 30); do systemctl is-active -q '${service}' && break; sleep 1; done`,
     `systemctl is-active -q '${service}' || { echo "${service} did not become active." >&2; exit 1; }`,
+    ...aliasesTimerScript({ venv, service, apply: aliasesApply }),
     "echo \"installed=$sha\""
   ].join("\n");
+}
+
+/**
+ * Lines that install, or disable, the citekey-aliases job's timer. The job runs with the service's user and
+ * environment (its ZOTERO_API_KEY), read from systemd, so nothing is duplicated here. The timer is enabled
+ * only when the installed commit has the job, so a rollback to an older commit turns it off. A failure here
+ * is a warning: it must not fail, or roll back, the server's own deploy. Called left of ||, the function runs
+ * without set -e, so each step that matters returns on failure itself.
+ */
+export function aliasesTimerScript({ venv = VENV, service = SERVICE, apply = CITEKEY_ALIASES_APPLY, unitDir = "/etc/systemd/system" } = {}) {
+  const unit = `${unitDir}/${ALIASES_UNIT}`;
+  return [
+    "aliases_timer() {",
+    `  if ! "$venv/bin/python" -c 'import zotero_mcp.citekey_aliases' 2>/dev/null; then`,
+    `    systemctl disable --now '${ALIASES_UNIT}.timer' 2>/dev/null || true`,
+    "    echo \"citekey-aliases=off (not in this commit)\"; return 0",
+    "  fi",
+    `  local user group env envfiles`,
+    `  user=$(systemctl show -p User --value '${service}')`,
+    `  group=$(systemctl show -p Group --value '${service}')`,
+    `  env=$(systemctl show -p Environment --value '${service}')`,
+    // One "path (ignore_errors=yes|no)" per line; "-path" is systemd's "ignore if missing".
+    `  envfiles=$(systemctl show -p EnvironmentFiles --value '${service}' | sed -E 's/^(.*) \\(ignore_errors=yes\\)$/-\\1/; s/ \\(ignore_errors=no\\)$//')`,
+    // The unit may carry the service's inline Environment (its API key), so only root reads it.
+    `  ( umask 077; {`,
+    "    echo '[Unit]'",
+    `    echo 'Description=Add the old citekeys holdings-mcp reports to Zotero Extra tex.ids'`,
+    "    echo 'Wants=network-online.target'",
+    "    echo 'After=network-online.target'",
+    "    echo '[Service]'",
+    "    echo 'Type=oneshot'",
+    "    if [ -n \"$user\" ]; then echo \"User=$user\"; fi",
+    "    if [ -n \"$group\" ]; then echo \"Group=$group\"; fi",
+    "    if [ -n \"$env\" ]; then echo \"Environment=$env\"; fi",
+    "    while IFS= read -r f; do if [ -n \"$f\" ]; then echo \"EnvironmentFile=$f\"; fi; done <<< \"$envfiles\"",
+    `    echo 'StateDirectory=${ALIASES_UNIT}'`,
+    `    echo "ExecStart=$venv/bin/python -m zotero_mcp.citekey_aliases${apply ? " --apply" : ""}"`,
+    `  } > '${unit}.service' ) || return 1`,
+    "  {",
+    "    echo '[Unit]'",
+    `    echo 'Description=Hourly citekey-aliases job'`,
+    "    echo '[Timer]'",
+    "    echo 'OnCalendar=hourly'",
+    "    echo 'RandomizedDelaySec=300'",
+    "    echo 'Persistent=true'",
+    "    echo '[Install]'",
+    "    echo 'WantedBy=timers.target'",
+    `  } > '${unit}.timer' || return 1`,
+    "  systemctl daemon-reload || return 1",
+    `  systemctl enable --now '${ALIASES_UNIT}.timer' || return 1`,
+    `  echo "citekey-aliases=${apply ? "apply" : "dry-run"}"`,
+    "}",
+    "aliases_timer || echo \"Warning: the citekey-aliases timer was not set up.\" >&2"
+  ];
 }
 
 /** One sudo call, so its password (piped on stdin) is read once; the script goes base64-encoded as an argument. */

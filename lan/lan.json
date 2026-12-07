@@ -9,6 +9,10 @@
     {
       "name": "feat/lan-attach-hosts",
       "note": "ZOTERO_ATTACH_ALLOWED_HOSTS: attach_file may download from named LAN hosts (corpus-mcp, papers-mcp), for papers-mcp's intake; reviewed in fork PR #2"
+    },
+    {
+      "name": "feat/citekey-aliases",
+      "note": "citekey-aliases job: adds holdings-mcp's missing old citekeys to Extra tex.ids; run by an hourly timer the deploy installs, dry run until CITEKEY_ALIASES_APPLY; reviewed in fork PR #3"
     }
   ]
 }
