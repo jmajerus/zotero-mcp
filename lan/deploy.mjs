@@ -255,12 +255,13 @@ async function healthy({ attempts = 12 } = {}) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) return console.log(USAGE);
+  // lan/.env first, for every mode (--check needs ZOTERO_MCP_AUTH_TOKEN too); variables already set win.
+  const envFile = join(here, ".env");
+  if (existsSync(envFile)) process.loadEnvFile(envFile);
   if (args.check) {
     if (!(await healthy({ attempts: 1 }))) throw new Error("The server is unhealthy.");
     return console.log("Zotero MCP is healthy.");
   }
-  const envFile = join(here, ".env");
-  if (!process.env.AUTHORING_DEPLOY_PASSWORD && existsSync(envFile)) process.loadEnvFile(envFile);
   if (!process.env.AUTHORING_DEPLOY_PASSWORD) throw new Error("AUTHORING_DEPLOY_PASSWORD is required, in the environment or lan/.env.");
 
   if (args.build) await runLanBuild();
