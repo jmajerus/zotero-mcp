@@ -51,3 +51,12 @@ def test_a_redirect_off_the_allowed_host_is_checked_again(monkeypatch):
     with patch.object(_helpers.socket, "getaddrinfo", _resolve_private), patch.object(_helpers.requests, "get", return_value=hop) as get:
         assert _helpers._guarded_pdf_get("http://corpus-mcp.localdomain/x.pdf", MagicMock()) is None
         assert get.call_count == 1
+
+
+def test_addresses_and_wildcards_are_not_hostnames(monkeypatch):
+    monkeypatch.setenv("ZOTERO_ATTACH_ALLOWED_HOSTS", "10.0.0.7, *, *.localdomain, [::1], ::1, bad_host, corpus-mcp.localdomain.")
+    assert _helpers._allowed_lan_hosts() == {"corpus-mcp.localdomain"}
+    with patch.object(_helpers.socket, "getaddrinfo", _resolve_private), patch.object(_helpers.requests, "get") as get:
+        assert _helpers._guarded_pdf_get("http://10.0.0.7/x.pdf", MagicMock()) is None
+        assert _helpers._guarded_pdf_get("http://[::1]/x.pdf", MagicMock()) is None
+        get.assert_not_called()

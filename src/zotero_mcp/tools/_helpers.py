@@ -1936,6 +1936,9 @@ def _url_resolves_to_public_host(url: str) -> bool:
     return True
 
 
+_HOSTNAME = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+
+
 def _allowed_lan_hosts() -> set[str]:
     """Hosts named in ZOTERO_ATTACH_ALLOWED_HOSTS (comma-separated), lower-cased.
 
@@ -1947,7 +1950,21 @@ def _allowed_lan_hosts() -> set[str]:
     download to another private address. Unset (the default) allows none.
     """
     raw = os.environ.get("ZOTERO_ATTACH_ALLOWED_HOSTS", "")
-    return {h.strip().lower().rstrip(".") for h in raw.split(",") if h.strip()}
+    hosts = set()
+    for token in raw.split(","):
+        host = token.strip().lower().rstrip(".")
+        # Hostnames only: an IP address would skip the address check by
+        # address, and a wildcard or anything else that isn't a plain DNS
+        # name is ignored rather than guessed at.
+        if not host or not _HOSTNAME.fullmatch(host):
+            continue
+        try:
+            ip_address(host)
+            continue
+        except ValueError:
+            pass
+        hosts.add(host)
+    return hosts
 
 
 def _url_allowed(url: str) -> bool:
