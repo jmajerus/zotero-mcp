@@ -157,9 +157,10 @@ def test_rerun_is_idempotent():
     ([_item("AAAA1111", "Citation Key: old2016")], "old2016", "item's current key"),
     ([_item("AAAA1111", "", "new2017"), _item("BBBB2222", "", "old2016")],
      "old2016", "another item's current key"),
-    ([_item("AAAA1111", "", "new2017"), _item("BBBB2222", "Citation Key: old2016")],
-     "old2016", "another item's current key"),
     ([_item("AAAA1111", "", "new2017", deleted=1)], "old2016", "trashed"),
+    # Without a native key, a Citation Key line in Extra is the key.
+    ([_item("AAAA1111", "", "new2017"), _item("BBBB2222", "Citation Key: old2016", "")],
+     "old2016", "another item's current key"),
     ([], "old2016", "not found"),
 ])
 def test_skips(items, alias, reason):
@@ -205,3 +206,34 @@ def test_main_dry_run_from_file(tmp_path, monkeypatch, capsys):
     rec = json.loads(log.read_text().splitlines()[0])
     assert rec["action"] == "would-add" and rec["item_key"] == "AAAA1111"
     assert zot.writes == []
+
+
+@pytest.mark.parametrize("alias", ["a2015, b2016", "a2015\nCitation Key: evil", "a b", "{a}", ""])
+def test_alias_that_is_not_one_citekey_is_refused(alias):
+    zot = FakeZot([_item("AAAA1111", "", "new2017")])
+    counts, log = _run(zot, [Finding("users/1", "AAAA1111", alias)], apply=True)
+    assert counts == {"error": 1}
+    assert zot.writes == []
+
+
+def test_extra_citation_key_beside_a_native_key_is_residue():
+    # The item's own Extra residue, and another item's, do not block the alias.
+    zot = FakeZot([_item("AAAA1111", "Citation Key: old2016", "new2017"),
+                   _item("BBBB2222", "Citation Key: old2016", "other2020")])
+    counts, _ = _run(zot, [Finding("users/1", "AAAA1111", "old2016")], apply=True)
+    assert counts == {"added": 1}
+    assert zot.items["AAAA1111"]["data"]["extra"] == "Citation Key: old2016\ntex.ids: old2016"
+
+
+def test_apply_from_a_feed_file_still_refreshes_holdings(tmp_path, monkeypatch):
+    zot = FakeZot([_item("AAAA1111", "", "new2017")])
+    monkeypatch.setattr(ca, "web_client", lambda lib: zot)
+    refreshed = []
+    monkeypatch.setattr(ca, "refresh_holdings", lambda url: refreshed.append(url) or "ok")
+    feed = tmp_path / "feed.json"
+    feed.write_text(json.dumps(_feed()))
+    args = ["--feed-file", str(feed), "--log", str(tmp_path / "l.jsonl"), "--apply"]
+    assert ca.main(args) == 0
+    assert refreshed == [ca.DEFAULT_FEED]
+    assert ca.main(args + ["--no-refresh"]) == 0  # nothing left to add, and no refresh asked
+    assert refreshed == [ca.DEFAULT_FEED]

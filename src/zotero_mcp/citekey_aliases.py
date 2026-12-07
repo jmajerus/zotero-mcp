@@ -42,6 +42,9 @@ KIND = "missing-alias"
 _TEX_IDS_LINE = re.compile(r"^\s*tex\.ids\s*([:=])(.*)$", re.IGNORECASE)
 _CITEKEY_LINE = re.compile(r"^\s*citation\s*key\s*:(.*)$", re.IGNORECASE)
 _SKIP_TYPES = {"attachment", "note", "annotation"}
+# One citekey: no whitespace or line break (a new Extra line), no comma (a
+# second alias), no braces (BibTeX grouping).
+_ALIAS = re.compile(r"[^\s,{}]+")
 
 
 @dataclass(frozen=True)
@@ -66,16 +69,19 @@ def tex_ids(extra: str) -> list[str]:
 
 
 def pinned_keys(data: dict) -> set[str]:
-    """The citation keys Zotero itself holds for an item.
+    """The citation key Zotero itself holds for an item, as a set.
 
-    ``citationKey`` and any ``Citation Key:`` line in Extra. A key Better
-    BibTeX generated but did not pin exists only in desktop Zotero and is not
-    seen here; holdings-mcp, which sees those, already leaves such aliases out
-    of its feed.
+    The native ``citationKey`` when set. Only without one, any ``Citation
+    Key:`` line in Extra: beside a native key that line is import residue,
+    not the key Better BibTeX exports (see ``_existing_item_message`` in
+    tools/write.py), and counting it would skip a real old key as current. A
+    key Better BibTeX generated but did not pin exists only in desktop Zotero
+    and is not seen here; holdings-mcp, which sees those, already leaves such
+    aliases out of its feed.
     """
-    keys = set()
     if (ck := (data.get("citationKey") or "").strip()):
-        keys.add(ck)
+        return {ck}
+    keys = set()
     for line in (data.get("extra") or "").split("\n"):
         m = _CITEKEY_LINE.match(line)
         if m and m.group(1).strip():
@@ -237,6 +243,9 @@ def run(
             continue
 
         for f in rows:
+            if not _ALIAS.fullmatch(f.alias):
+                record(f, "error", reason="alias is not a single citekey")
+                continue
             try:
                 item = zot.item(f.item_key)
             except ResourceNotFoundError:
@@ -300,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--log", type=Path, default=None,
                    help=f"JSON Lines log to append to (default {default_log_path()})")
     p.add_argument("--no-refresh", action="store_true",
-                   help="don't ask holdings to refresh after writing")
+                   help="don't ask holdings (at --feed's host) to refresh after writing")
     args = p.parse_args(argv)
 
     try:
@@ -328,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = "apply" if args.apply else "dry run"
     summary = ", ".join(f"{n} {a}" for a, n in sorted(counts.items())) or "no findings"
     print(f"citekey-aliases ({mode}): {summary}; log {log_path}")
-    if args.apply and counts.get("added") and not args.feed_file and not args.no_refresh:
+    if args.apply and counts.get("added") and not args.no_refresh:
         print(f"citekey-aliases: {refresh_holdings(args.feed)}")
     return 1 if counts.get("error") else 0
 
