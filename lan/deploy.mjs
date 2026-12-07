@@ -115,15 +115,17 @@ export function aliasesTimerScript({ venv = VENV, service = SERVICE, apply = CIT
   return [
     "aliases_timer() {",
     `  if ! "$venv/bin/python" -c 'import zotero_mcp.citekey_aliases' 2>/dev/null; then`,
-    `    systemctl disable --now '${ALIASES_UNIT}.timer' 2>/dev/null || true`,
+    // Only a timer that was installed; one that won't stop must reach the warning, not read as off.
+    `    if [ -e '${unit}.timer' ]; then systemctl disable --now '${ALIASES_UNIT}.timer' || return 1; fi`,
     "    echo \"citekey-aliases=off (not in this commit)\"; return 0",
     "  fi",
+    // An unreadable property returns: a unit without the service's credentials must not be installed.
     `  local user group env envfiles`,
-    `  user=$(systemctl show -p User --value '${service}')`,
-    `  group=$(systemctl show -p Group --value '${service}')`,
-    `  env=$(systemctl show -p Environment --value '${service}')`,
+    `  user=$(systemctl show -p User --value '${service}') || return 1`,
+    `  group=$(systemctl show -p Group --value '${service}') || return 1`,
+    `  env=$(systemctl show -p Environment --value '${service}') || return 1`,
     // One "path (ignore_errors=yes|no)" per line; "-path" is systemd's "ignore if missing".
-    `  envfiles=$(systemctl show -p EnvironmentFiles --value '${service}' | sed -E 's/^(.*) \\(ignore_errors=yes\\)$/-\\1/; s/ \\(ignore_errors=no\\)$//')`,
+    `  envfiles=$(set -o pipefail; systemctl show -p EnvironmentFiles --value '${service}' | sed -E 's/^(.*) \\(ignore_errors=yes\\)$/-\\1/; s/ \\(ignore_errors=no\\)$//') || return 1`,
     // The unit may carry the service's inline Environment (its API key), so only root reads it.
     `  ( umask 077; {`,
     "    echo '[Unit]'",

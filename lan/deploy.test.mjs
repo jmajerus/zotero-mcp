@@ -68,12 +68,14 @@ test("the deploy requires the skills' zotero-mcp tools and papers-mcp's", () => 
 });
 
 /** Runs the timer lines with stub systemctl and python; returns what they wrote and called. */
-function runAliasesTimer({ apply = false, hasJob = true } = {}) {
+function runAliasesTimer({ apply = false, hasJob = true, installed = false, failOn = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "aliases-"));
   const bin = join(dir, "bin");
   spawnSync("mkdir", ["-p", bin, join(dir, "venv", "bin")]);
   const stub = (path, body) => { writeFileSync(path, `#!/bin/bash\n${body}\n`); chmodSync(path, 0o755); };
+  if (installed) writeFileSync(join(dir, "zotero-citekey-aliases.timer"), "[Timer]\n");
   stub(join(bin, "systemctl"), `echo "$*" >> '${dir}/calls'
+${failOn ? `case "$*" in "${failOn}"*) exit 1 ;; esac` : ""}
 case "$*" in
   "show -p User --value zotero-mcp.service") echo zotero ;;
   "show -p Group --value zotero-mcp.service") echo ;;
@@ -108,8 +110,31 @@ test("the citekey-aliases job writes only once CITEKEY_ALIASES_APPLY is set", ()
   assert.match(service, /citekey_aliases --apply$/m);
 });
 
-test("a commit without the job turns the timer off", () => {
-  const { run, service, calls } = runAliasesTimer({ hasJob: false });
+test("with no timer installed, a commit without the job has nothing to turn off", () => {
+  const { run, calls } = runAliasesTimer({ hasJob: false });
+  assert.match(run.stdout, /citekey-aliases=off/);
+  assert.equal(calls, null);
+});
+
+test("a timer that won't stop is a warning, not off", () => {
+  const { run } = runAliasesTimer({ hasJob: false, installed: true, failOn: "disable" });
+  assert.equal(run.status, 0);
+  assert.doesNotMatch(run.stdout, /citekey-aliases=off/);
+  assert.match(run.stderr, /timer was not set up/);
+});
+
+for (const prop of ["User", "Group", "Environment", "EnvironmentFiles"]) {
+  test(`an unreadable service ${prop} installs no job`, () => {
+    const { run, service, calls } = runAliasesTimer({ failOn: `show -p ${prop} ` });
+    assert.equal(run.status, 0);
+    assert.equal(service, null);
+    assert.doesNotMatch(calls, /enable/);
+    assert.match(run.stderr, /timer was not set up/);
+  });
+}
+
+test("a commit without the job turns an installed timer off", () => {
+  const { run, service, calls } = runAliasesTimer({ hasJob: false, installed: true });
   assert.equal(run.status, 0);
   assert.match(run.stdout, /citekey-aliases=off/);
   assert.equal(service, null);
