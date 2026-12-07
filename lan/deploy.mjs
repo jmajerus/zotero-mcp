@@ -30,6 +30,10 @@ export const MCP_URL = "http://zotero-mcp.localdomain:8000/mcp";
 // A citekey the server must find in web mode (the check upstream #740 fixed),
 // and the item that holds it.
 export const HEALTH_CITEKEY = { citekey: "nye2011future", itemKey: "6ZTKCEUQ" };
+// The tools the suite's skills call, by service (authoring-skills, which authoring-ops-mcp also checks hourly).
+export const SKILLS_TOOLS_URL = "https://raw.githubusercontent.com/jmajerus/authoring-skills/main/tools-used.json";
+// Tools papers-mcp's filings call (its file_paper and the open-access attach), and the health check's own.
+export const ALSO_REQUIRED = ["zotero_add_item", "zotero_attach_file", "zotero_search_by_citation_key", "zotero_write_capabilities"];
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -112,6 +116,18 @@ export function capabilitiesProblem(text) {
   return null;
 }
 
+/** The tools a deploy must still list: the skills' zotero-mcp tools and ALSO_REQUIRED. */
+export function requiredTools(skillsToolsUsed) {
+  const fromSkills = Array.isArray(skillsToolsUsed?.["zotero-mcp"]) ? skillsToolsUsed["zotero-mcp"] : [];
+  return [...new Set([...fromSkills, ...ALSO_REQUIRED])].sort();
+}
+
+/** The required tools the server no longer lists. */
+export function missingTools(listed, required) {
+  const names = new Set(listed);
+  return required.filter(t => !names.has(t));
+}
+
 /** The item key in zotero_search_by_citation_key's answer, or null when nothing has the citekey. */
 export function citekeyOwner(text) {
   if (/^No item found with citation key/i.test(text.trim())) return null;
@@ -180,7 +196,7 @@ function install(sha) {
   });
 }
 
-/** Calls one MCP tool over streamable HTTP: initialize, then tools/call, reading JSON or SSE answers. */
+/** Calls MCP tools over streamable HTTP: initialize, then each tools/call (or "tools/list": every tool's name), reading JSON or SSE answers. */
 async function mcpCalls(url, calls) {
   // A server with ZOTERO_MCP_AUTH_TOKEN set wants it on every request (docs/configuration.md).
   const auth = process.env.ZOTERO_MCP_AUTH_TOKEN ? { authorization: `Bearer ${process.env.ZOTERO_MCP_AUTH_TOKEN}` } : {};
@@ -215,6 +231,16 @@ async function mcpCalls(url, calls) {
   try {
     const out = [];
     for (const [name, args] of calls) {
+      if (name === "tools/list") {
+        const listed = [];
+        for (let cursor; ;) {
+          const page = await post({ jsonrpc: "2.0", id: ++id, method: "tools/list", params: cursor ? { cursor } : {} });
+          listed.push(...(page.tools || []).map(t => t.name));
+          if (!(cursor = page.nextCursor)) break;
+        }
+        out.push(listed);
+        continue;
+      }
       const result = await post({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } });
       const text = (result.content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
       if (result.isError) throw new Error(`${name}: ${text}`);
@@ -229,16 +255,33 @@ async function mcpCalls(url, calls) {
   }
 }
 
-// The server answers MCP, is in web mode with write credentials, and finds a citekey.
+/** The tools to require, from the skills' list on GitHub; ALSO_REQUIRED alone, with a warning, if it can't be read. */
+async function toolsToRequire() {
+  try {
+    const res = await fetch(SKILLS_TOOLS_URL, { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) throw new Error(`answered ${res.status}`);
+    return requiredTools(await res.json());
+  } catch (error) {
+    console.error(`Warning: couldn't read the skills' tool list (${error.message}); checking only ${ALSO_REQUIRED.join(", ")}.`);
+    return requiredTools(null);
+  }
+}
+
+// The server answers MCP, is in web mode with write credentials, finds a citekey, and still lists every tool
+// the skills and papers-mcp call.
 async function healthy({ attempts = 12 } = {}) {
+  const required = await toolsToRequire();
   let lastError = null;
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (attempts > 1) await sleep(5000);
     try {
-      const [capabilities, found] = await mcpCalls(process.env.ZOTERO_MCP_URL || MCP_URL, [
+      const [capabilities, found, listed] = await mcpCalls(process.env.ZOTERO_MCP_URL || MCP_URL, [
         ["zotero_write_capabilities", {}],
-        ["zotero_search_by_citation_key", { citekey: HEALTH_CITEKEY.citekey }]
+        ["zotero_search_by_citation_key", { citekey: HEALTH_CITEKEY.citekey }],
+        ["tools/list", {}]
       ]);
+      const missing = missingTools(listed, required);
+      if (missing.length) throw new Error(`the server no longer lists ${missing.join(", ")}`);
       const problem = capabilitiesProblem(capabilities);
       if (problem) throw new Error(problem);
       const owner = citekeyOwner(found);

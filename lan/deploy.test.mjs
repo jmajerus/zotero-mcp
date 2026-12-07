@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { capabilitiesProblem, citekeyOwner, installScript, parseArgs, parseInstallOutput, remoteCommand } from "./deploy.mjs";
+import { ALSO_REQUIRED, capabilitiesProblem, citekeyOwner, installScript, missingTools, requiredTools, parseArgs, parseInstallOutput, remoteCommand } from "./deploy.mjs";
 
 const SHA = "044d2678d87f4ab3d4296c94d50302dc7dd26da1";
 
@@ -54,4 +54,12 @@ test("the health check wants web mode with credentials", () => {
   assert.match(capabilitiesProblem(web.replace("**Mode:** web", "**Mode:** hybrid")), /hybrid mode, not web/);
   assert.match(capabilitiesProblem(web.replace("credentials: set", "credentials: not set")), /no write credentials/);
   assert.match(capabilitiesProblem("no mode line"), /unknown mode/);
+});
+
+test("the deploy requires the skills' zotero-mcp tools and papers-mcp's", () => {
+  const required = requiredTools({ "zotero-mcp": ["zotero_search_items", "zotero_add_item"], "corpus-mcp": ["search_corpus"] });
+  assert.ok(required.includes("zotero_search_items") && required.includes("zotero_attach_file"));
+  assert.ok(!required.includes("search_corpus"));
+  assert.deepEqual(requiredTools(null), [...ALSO_REQUIRED].sort());
+  assert.deepEqual(missingTools(["zotero_add_item", "zotero_attach_file"], ["zotero_add_item", "zotero_attach_file", "zotero_search_items"]), ["zotero_search_items"]);
 });
