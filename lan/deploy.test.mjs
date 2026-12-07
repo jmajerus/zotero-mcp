@@ -22,6 +22,13 @@ test("the install script installs the fork at the commit and is valid bash", () 
   assert.equal(spawnSync("bash", ["-n", "-c", script]).status, 0);
 });
 
+test("the install source expands to the commit in bash", () => {
+  // Run the script's variable lines and print the pip source.
+  const lines = installScript({ sha: SHA }).split("\n").filter(l => /^(venv|sha|source)=/.test(l));
+  const out = spawnSync("bash", ["-c", [...lines, 'printf %s "$source"'].join("\n")], { encoding: "utf8" }).stdout;
+  assert.equal(out, `git+https://github.com/jmajerus/zotero-mcp.git@${SHA}`);
+});
+
 test("the remote command calls sudo once and decodes back to the script", () => {
   const script = installScript({ sha: SHA });
   const command = remoteCommand(script);

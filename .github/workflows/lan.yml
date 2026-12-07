@@ -3,9 +3,16 @@
 # lan only moves after its tests pass, and each tested commit gets a
 # lan/tests status, which the deploy tool requires before installing it.
 name: LAN build
+# lan/deploy.mjs finds the run it dispatched by this id in the run's name.
+run-name: LAN build${{ inputs.request_id && format(' {0}', inputs.request_id) || '' }}
 
 on:
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: "Set by lan/deploy.mjs to find this run"
+        required: false
+        default: ""
   schedule:
     # Weekly, so a new upstream release or a conflict shows up unprompted.
     - cron: "0 7 * * 1"

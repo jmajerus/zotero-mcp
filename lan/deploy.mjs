@@ -9,9 +9,12 @@
 // Needs `gh` signed in, SSH to authoring@zotero-mcp.localdomain with its host
 // key already known, and AUTHORING_DEPLOY_PASSWORD (the shared authoring
 // login, for SSH and sudo) in the environment or in lan/.env (gitignored).
+// ZOTERO_MCP_AUTH_TOKEN, when the server requires one, goes on the health
+// check's requests; ZOTERO_MCP_URL overrides the server's address.
 // Moved here from concept-clusters (tools/zotero-deploy.mjs), 2026-12-06.
 
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -128,13 +131,14 @@ function gh(args) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function runLanBuild() {
-  const dispatchedAt = Date.now();
-  gh(["workflow", "run", LAN_WORKFLOW, "-R", FORK, "--ref", "main"]);
+  // The workflow puts this id in the run's name, so the run found is the one dispatched here.
+  const requestId = randomUUID();
+  gh(["workflow", "run", LAN_WORKFLOW, "-R", FORK, "--ref", "main", "-f", `request_id=${requestId}`]);
   let runId = null;
-  for (let attempt = 0; attempt < 20 && !runId; attempt++) {
+  for (let attempt = 0; attempt < 40 && !runId; attempt++) {
     await sleep(3000);
-    const runs = JSON.parse(gh(["run", "list", "-R", FORK, "--workflow", LAN_WORKFLOW, "--limit", "5", "--json", "databaseId,createdAt,event"]));
-    runId = runs.find(run => run.event === "workflow_dispatch" && Date.parse(run.createdAt) >= dispatchedAt - 5000)?.databaseId ?? null;
+    const runs = JSON.parse(gh(["run", "list", "-R", FORK, "--workflow", LAN_WORKFLOW, "--event", "workflow_dispatch", "--limit", "20", "--json", "databaseId,displayTitle"]));
+    runId = runs.find(run => run.displayTitle.includes(requestId))?.databaseId ?? null;
   }
   if (!runId) throw new Error("The LAN build was dispatched but its run did not appear.");
   console.log(`LAN build: https://github.com/${FORK}/actions/runs/${runId}`);
@@ -178,6 +182,8 @@ function install(sha) {
 
 /** Calls one MCP tool over streamable HTTP: initialize, then tools/call, reading JSON or SSE answers. */
 async function mcpCalls(url, calls) {
+  // A server with ZOTERO_MCP_AUTH_TOKEN set wants it on every request (docs/configuration.md).
+  const auth = process.env.ZOTERO_MCP_AUTH_TOKEN ? { authorization: `Bearer ${process.env.ZOTERO_MCP_AUTH_TOKEN}` } : {};
   let session = null;
   let protocol = null; // negotiated at initialize, sent on every request after it
   let id = 0;
@@ -186,7 +192,7 @@ async function mcpCalls(url, calls) {
       method: "POST",
       headers: {
         "content-type": "application/json", accept: "application/json, text/event-stream",
-        ...(session ? { "mcp-session-id": session } : {}), ...(protocol ? { "mcp-protocol-version": protocol } : {})
+        ...auth, ...(session ? { "mcp-session-id": session } : {}), ...(protocol ? { "mcp-protocol-version": protocol } : {})
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(60_000)
@@ -206,15 +212,21 @@ async function mcpCalls(url, calls) {
   const init = await post({ jsonrpc: "2.0", id: ++id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "zotero-lan-deploy", version: "1" } } });
   protocol = init.protocolVersion || "2025-06-18";
   await post({ jsonrpc: "2.0", method: "notifications/initialized" });
-  const out = [];
-  for (const [name, args] of calls) {
-    const result = await post({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } });
-    const text = (result.content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
-    if (result.isError) throw new Error(`${name}: ${text}`);
-    out.push(text);
+  try {
+    const out = [];
+    for (const [name, args] of calls) {
+      const result = await post({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } });
+      const text = (result.content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
+      if (result.isError) throw new Error(`${name}: ${text}`);
+      out.push(text);
+    }
+    return out;
+  } finally {
+    // Close the session even when a call failed, so retries don't leave sessions open on the server.
+    if (session) {
+      await fetch(url, { method: "DELETE", headers: { ...auth, "mcp-session-id": session, ...(protocol ? { "mcp-protocol-version": protocol } : {}) } }).catch(() => {});
+    }
   }
-  if (session) await fetch(url, { method: "DELETE", headers: { "mcp-session-id": session, ...(protocol ? { "mcp-protocol-version": protocol } : {}) } }).catch(() => {});
-  return out;
 }
 
 // The server answers MCP, is in web mode with write credentials, and finds a citekey.
