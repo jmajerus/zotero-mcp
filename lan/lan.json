@@ -2,6 +2,13 @@
   "upstream": "https://github.com/54yyyu/zotero-mcp.git",
   "base": "v0.17.5",
   "branches": [
-    { "name": "feat/attach-open-access", "note": "open_access on zotero_attach_file, PMC open data first, for papers-mcp; upstream PR candidate" }
+    {
+      "name": "feat/attach-open-access",
+      "note": "open_access on zotero_attach_file, PMC open data first, for papers-mcp; upstream PR candidate"
+    },
+    {
+      "name": "feat/lan-attach-hosts",
+      "note": "ZOTERO_ATTACH_ALLOWED_HOSTS: attach_file may download from named LAN hosts (corpus-mcp, papers-mcp), for papers-mcp's intake; reviewed in fork PR #2"
+    }
   ]
 }
