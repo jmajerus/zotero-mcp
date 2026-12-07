@@ -1,8 +1,11 @@
 // node --test lan/deploy.test.mjs  (run by the LAN build)
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, statSync, writeFileSync, chmodSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { ALSO_REQUIRED, capabilitiesProblem, citekeyOwner, installScript, missingTools, requiredTools, parseArgs, parseInstallOutput, remoteCommand } from "./deploy.mjs";
+import { ALSO_REQUIRED, aliasesTimerScript, capabilitiesProblem, citekeyOwner, installScript, missingTools, requiredTools, parseArgs, parseInstallOutput, remoteCommand } from "./deploy.mjs";
 
 const SHA = "044d2678d87f4ab3d4296c94d50302dc7dd26da1";
 
@@ -62,4 +65,87 @@ test("the deploy requires the skills' zotero-mcp tools and papers-mcp's", () => 
   assert.ok(!required.includes("search_corpus"));
   assert.deepEqual(requiredTools(null), [...ALSO_REQUIRED].sort());
   assert.deepEqual(missingTools(["zotero_add_item", "zotero_attach_file"], ["zotero_add_item", "zotero_attach_file", "zotero_search_items"]), ["zotero_search_items"]);
+});
+
+/** Runs the timer lines with stub systemctl and python; returns what they wrote and called. */
+function runAliasesTimer({ apply = false, hasJob = true, installed = false, failOn = null } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "aliases-"));
+  const bin = join(dir, "bin");
+  spawnSync("mkdir", ["-p", bin, join(dir, "venv", "bin")]);
+  const stub = (path, body) => { writeFileSync(path, `#!/bin/bash\n${body}\n`); chmodSync(path, 0o755); };
+  if (installed) writeFileSync(join(dir, "zotero-citekey-aliases.timer"), "[Timer]\n");
+  stub(join(bin, "systemctl"), `echo "$*" >> '${dir}/calls'
+${failOn ? `case "$*" in "${failOn}"*) exit 1 ;; esac` : ""}
+case "$*" in
+  "show -p User --value zotero-mcp.service") echo zotero ;;
+  "show -p Group --value zotero-mcp.service") echo ;;
+  "show -p Environment --value zotero-mcp.service") echo 'ZOTERO_LOCAL=false "X=a b"' ;;
+  "show -p EnvironmentFiles --value zotero-mcp.service") printf '%s\\n' '/etc/zotero-mcp/env (ignore_errors=no)' '/etc/zotero-mcp/extra (ignore_errors=yes)' ;;
+esac`);
+  stub(join(dir, "venv", "bin", "python"), hasJob ? "exit 0" : "exit 1");
+  const script = ["set -euo pipefail", `venv='${dir}/venv'`, ...aliasesTimerScript({ apply, unitDir: dir })].join("\n");
+  const run = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const read = name => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : null);
+  return { run, dir, service: read("zotero-citekey-aliases.service"), timer: read("zotero-citekey-aliases.timer"), calls: read("calls") };
+}
+
+test("the citekey-aliases timer runs the job as a dry run, with the service's user and environment", () => {
+  const { run, dir, service, timer, calls } = runAliasesTimer();
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /^citekey-aliases=dry-run$/m);
+  assert.match(service, /^User=zotero$/m);
+  assert.doesNotMatch(service, /^Group=/m);
+  assert.match(service, /^Environment=ZOTERO_LOCAL=false "X=a b"$/m);
+  assert.match(service, /^EnvironmentFile=\/etc\/zotero-mcp\/env$/m);
+  assert.match(service, /^EnvironmentFile=-\/etc\/zotero-mcp\/extra$/m);
+  assert.match(service, /^ExecStart=.*\/venv\/bin\/python -m zotero_mcp\.citekey_aliases$/m);
+  assert.equal(statSync(join(dir, "zotero-citekey-aliases.service")).mode & 0o777, 0o600);
+  assert.match(timer, /^OnCalendar=hourly$/m);
+  assert.match(calls, /^enable --now zotero-citekey-aliases\.timer$/m);
+});
+
+test("the citekey-aliases job writes only once CITEKEY_ALIASES_APPLY is set", () => {
+  const { run, service } = runAliasesTimer({ apply: true });
+  assert.match(run.stdout, /^citekey-aliases=apply$/m);
+  assert.match(service, /citekey_aliases --apply$/m);
+});
+
+test("with no timer installed, a commit without the job has nothing to turn off", () => {
+  const { run, calls } = runAliasesTimer({ hasJob: false });
+  assert.match(run.stdout, /citekey-aliases=off/);
+  assert.equal(calls, null);
+});
+
+test("a timer that won't stop is a warning, not off", () => {
+  const { run } = runAliasesTimer({ hasJob: false, installed: true, failOn: "disable" });
+  assert.equal(run.status, 0);
+  assert.doesNotMatch(run.stdout, /citekey-aliases=off/);
+  assert.match(run.stderr, /timer was not set up/);
+});
+
+for (const prop of ["User", "Group", "Environment", "EnvironmentFiles"]) {
+  test(`an unreadable service ${prop} installs no job`, () => {
+    const { run, service, calls } = runAliasesTimer({ failOn: `show -p ${prop} ` });
+    assert.equal(run.status, 0);
+    assert.equal(service, null);
+    assert.doesNotMatch(calls, /enable/);
+    assert.match(run.stderr, /timer was not set up/);
+  });
+}
+
+test("a commit without the job turns an installed timer off", () => {
+  const { run, service, calls } = runAliasesTimer({ hasJob: false, installed: true });
+  assert.equal(run.status, 0);
+  assert.match(run.stdout, /citekey-aliases=off/);
+  assert.equal(service, null);
+  assert.match(calls, /^disable --now zotero-citekey-aliases\.timer$/m);
+});
+
+test("a failed timer setup is a warning, not a failed deploy", () => {
+  const script = ["set -euo pipefail", "venv=/nonexistent", "systemctl() { return 1; }",
+    ...aliasesTimerScript({ unitDir: "/nonexistent/dir" }).map(l => l.replace(/"\$venv\/bin\/python" -c '[^']*'/, "true")), "echo after"].join("\n");
+  const run = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.match(run.stdout, /after/);
+  assert.match(run.stderr, /timer was not set up/);
 });

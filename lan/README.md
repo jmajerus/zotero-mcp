@@ -27,6 +27,15 @@ from the default branch.
   environment or in `lan/.env` (gitignored). If the server requires
   `ZOTERO_MCP_AUTH_TOKEN`, set it there too; the health check sends it. It moved here from
   concept-clusters on 2026-12-06.
+- **The citekey-aliases timer.** The deploy also installs
+  `zotero-citekey-aliases.timer`, which runs `python -m
+  zotero_mcp.citekey_aliases` hourly with the service's user and environment.
+  The job adds the old citekeys holdings-mcp reports to each item's Extra
+  `tex.ids`, and nothing else. It is a dry run until `CITEKEY_ALIASES_APPLY`
+  in `deploy.mjs` is `true`. Read what it would do with `journalctl -u
+  zotero-citekey-aliases.service` or in
+  `/var/lib/zotero-citekey-aliases/citekey-aliases.jsonl`. A commit without
+  the job turns the timer off, and a failed timer setup only warns.
 
 Upstream's `release.yml` and `docker.yml` are removed here (and disabled in
 the fork's Actions settings) so the fork never tries to publish to PyPI or
