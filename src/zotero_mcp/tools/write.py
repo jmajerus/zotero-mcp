@@ -3329,8 +3329,8 @@ def _unknown_fields_error(unknown: list[str], item_type: str) -> str:
         "lastName}. tags REPLACES all tags; add_tags/remove_tags edit "
         "incrementally (preferred; not with tags). collections (keys) or "
         "collection_names REPLACE membership (collections=[] clears it); for "
-        "incremental moves use zotero_set_item_collections, in another "
-        "portal. For notes use zotero_manage_note, in another portal."
+        "incremental moves use zotero_set_item_collections, and for notes "
+        "zotero_manage_note (both in another portal)."
     )
 )
 @with_zotero_api_lock
