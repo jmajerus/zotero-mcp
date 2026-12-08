@@ -37,7 +37,7 @@ export const ALSO_REQUIRED = ["zotero_add_item", "zotero_attach_file", "zotero_s
 // The citekey-aliases job (feat/citekey-aliases): an hourly timer on the server that adds the old citekeys
 // holdings-mcp reports to each item's Extra tex.ids. It runs as a dry run, logging what it would add, until
 // this is true. The owner turns it on after reading a dry run's log (journalctl -u zotero-citekey-aliases.service).
-export const CITEKEY_ALIASES_APPLY = false;
+export const CITEKEY_ALIASES_APPLY = true;
 export const ALIASES_UNIT = "zotero-citekey-aliases";
 
 const here = dirname(fileURLToPath(import.meta.url));

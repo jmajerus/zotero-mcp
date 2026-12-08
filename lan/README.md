@@ -31,8 +31,8 @@ from the default branch.
   `zotero-citekey-aliases.timer`, which runs `python -m
   zotero_mcp.citekey_aliases` hourly with the service's user and environment.
   The job adds the old citekeys holdings-mcp reports to each item's Extra
-  `tex.ids`, and nothing else. It is a dry run until `CITEKEY_ALIASES_APPLY`
-  in `deploy.mjs` is `true`. Read what it would do with `journalctl -u
+  `tex.ids`, and nothing else. It was a dry run until `CITEKEY_ALIASES_APPLY`
+  in `deploy.mjs` was set `true` (2026-12-08). Read what it would do with `journalctl -u
   zotero-citekey-aliases.service` or in
   `/var/lib/zotero-citekey-aliases/citekey-aliases.jsonl`. A commit without
   the job turns the timer off, and a failed timer setup only warns.

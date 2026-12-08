@@ -13,6 +13,10 @@
     {
       "name": "feat/citekey-aliases",
       "note": "citekey-aliases job: adds holdings-mcp's missing old citekeys to Extra tex.ids; run by an hourly timer the deploy installs, dry run until CITEKEY_ALIASES_APPLY; reviewed in fork PR #3"
+    },
+    {
+      "name": "feat/suite-portal-wording",
+      "note": "tool descriptions the authoring portal shows name the tools only authoring-ext has as in another portal; suite-specific, never for upstream"
     }
   ]
 }
