@@ -1134,7 +1134,7 @@ def search_notes(
         "substring, library-wide, so not with item_key). limit: default 20. "
         "truncate=False returns whole bodies (list mode). raw_html=True "
         "returns the note's HTML, for editing and passing back to "
-        "zotero_manage_note(action='update')."
+        "zotero_manage_note(action='update'), in another portal."
     )
 )
 def get_notes_tool(
