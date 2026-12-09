@@ -5230,9 +5230,8 @@ def _attach_linked_file(write_zot, item_key, display_name, file_path, ctx):
         "attachment key. open_access=True (with neither file_path nor url): "
         "find the item's open-access PDF from its DOI, through the sources "
         "zotero_add_item uses (Unpaywall, OpenAlex, arXiv, Semantic Scholar, "
-        "PubMed Central), and attach it; for an item already in the library "
-        "with no PDF. Does nothing when the item already has a PDF. Stored "
-        "as filename, or 'Author - Year - Title.pdf'."
+        "PubMed Central), and attach it as filename, else 'Author - Year - "
+        "Title.pdf', else by DOI. Skips items that already have a PDF."
     ),
 )
 @with_zotero_api_lock
