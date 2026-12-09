@@ -68,6 +68,16 @@ def test_missing_parts_are_left_out():
     assert _parent_metadata_filename(None) is None
 
 
+@pytest.mark.parametrize("date,year", [
+    ("Spring2020", ""), ("2020a", ""),   # no year in Zotero either
+    ("\u00e92020", "2020"),             # JS \b: "\u00e9" is not a word char
+    ("\u0662\u0660\u0662\u0660", ""),   # only ASCII digits count
+])
+def test_year_boundaries_follow_zotero(date, year):
+    data = {"creators": [_a("Roe")], "date": date, "title": "T"}
+    want = f"Roe - {year} - T.pdf" if year else "Roe - T.pdf"
+    assert _parent_metadata_filename(data) == want
+
 def test_zero_year_and_leading_dot():
     assert _parent_metadata_filename({"date": "0000", "title": ".hidden"}) == "hidden.pdf"
 

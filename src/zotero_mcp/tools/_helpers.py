@@ -2022,7 +2022,10 @@ def _parent_metadata_filename(item_data, ext="pdf") -> str | None:
     else:
         creator = names[0] if names else ""
 
-    year_match = re.search(r"\b(\d{4})\b", str(data.get("date") or ""))
+    # Zotero.Date.strToDate finds the year with \b...\b in JS, where \b and
+    # digits are ASCII-only: "Spring2020" and "2020a" give no year there.
+    year_match = re.search(r"(?<![0-9A-Za-z_])([0-9]{4})(?![0-9A-Za-z_])",
+                           str(data.get("date") or ""))
     year = year_match.group(1) if year_match and year_match.group(1) != "0000" else ""
 
     # JavaScript's substring counts UTF-16 units. A pair it splits leaves a
