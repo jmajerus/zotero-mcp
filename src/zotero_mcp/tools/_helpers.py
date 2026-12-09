@@ -1937,6 +1937,49 @@ def _url_resolves_to_public_host(url: str) -> bool:
     return True
 
 
+_HOSTNAME = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+
+
+def _allowed_lan_hosts() -> set[str]:
+    """Hosts named in ZOTERO_ATTACH_ALLOWED_HOSTS (comma-separated), lower-cased.
+
+    A deliberate, narrow exception to the SSRF guard for a LAN deployment: a
+    sibling service on the same network (papers-mcp's Calibre migration fetches
+    PDFs from corpus-mcp.localdomain) serves files that should be attachable by
+    URL. Only exact hostnames match, never addresses, suffixes or wildcards, and
+    every redirect hop is checked again, so an allowed host can't bounce the
+    download to another private address. Unset (the default) allows none.
+    """
+    raw = os.environ.get("ZOTERO_ATTACH_ALLOWED_HOSTS", "")
+    hosts = set()
+    for token in raw.split(","):
+        host = token.strip().lower().rstrip(".")
+        # Hostnames only: an IP address would skip the address check by
+        # address, and a wildcard or anything else that isn't a plain DNS
+        # name is ignored rather than guessed at.
+        if not host or not _HOSTNAME.fullmatch(host):
+            continue
+        try:
+            ip_address(host)
+            continue
+        except ValueError:
+            pass
+        hosts.add(host)
+    return hosts
+
+
+def _url_allowed(url: str) -> bool:
+    """Public hosts, plus the exact hostnames in ZOTERO_ATTACH_ALLOWED_HOSTS."""
+    parsed = urlparse(url)
+    if (
+        parsed.scheme in ("http", "https")
+        and parsed.hostname
+        and parsed.hostname.lower().rstrip(".") in _allowed_lan_hosts()
+    ):
+        return True
+    return _url_resolves_to_public_host(url)
+
+
 def _guarded_pdf_get(pdf_url, ctx):
     """GET ``pdf_url`` with SSRF protection.
 
@@ -1947,7 +1990,7 @@ def _guarded_pdf_get(pdf_url, ctx):
     """
     current = pdf_url
     for _ in range(_MAX_PDF_REDIRECTS + 1):
-        if not _url_resolves_to_public_host(current):
+        if not _url_allowed(current):
             ctx.info(f"PDF URL rejected by SSRF guard: {current}")
             return None
         resp = requests.get(current, timeout=30, stream=True,
