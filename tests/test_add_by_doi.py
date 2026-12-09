@@ -1079,7 +1079,8 @@ class TestCrossrefMetadataReachesTheCascade:
         def _spy(write_zot, item_key, doi, ctx, **kwargs):
             calls.append({"doi": doi,
                           "crossref_metadata": kwargs.get("crossref_metadata"),
-                          "page_pdf_url": kwargs.get("page_pdf_url")})
+                          "page_pdf_url": kwargs.get("page_pdf_url"),
+                          "filename": kwargs.get("filename")})
             return "no OA PDF found"
 
         monkeypatch.setattr(
@@ -1123,6 +1124,10 @@ class TestCrossrefMetadataReachesTheCascade:
         by_doi = {c["doi"]: c["crossref_metadata"] for c in spy_attach}
         assert by_doi["10.1111/a"] == messages["10.1111/a"]
         assert by_doi["10.2222/b"] == messages["10.2222/b"]
+        # Each PDF is named from its own item's record, not by DOI.
+        names = {c["doi"]: c["filename"] for c in spy_attach}
+        assert " - Paper A.pdf" in names["10.1111/a"]
+        assert " - Paper B.pdf" in names["10.2222/b"]
 
     def test_arxiv_preprint_is_actually_attached(
         self, monkeypatch, fake_zot, dummy_ctx
@@ -1141,7 +1146,7 @@ class TestCrossrefMetadataReachesTheCascade:
         downloaded = []
         monkeypatch.setattr(
             "zotero_mcp.tools._helpers._download_and_attach_pdf",
-            lambda zot, key, url, doi, ctx, expected_pages=None: downloaded.append(url) or "",
+            lambda zot, key, url, doi, ctx, expected_pages=None, filename=None: downloaded.append(url) or "",
         )
 
         result = write.add_item(
