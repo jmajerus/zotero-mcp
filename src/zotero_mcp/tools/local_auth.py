@@ -123,7 +123,8 @@ def authorize_local_writes(
         "hybrid, or not at all) and what is missing. Instant; opens no "
         "dialog. Call it when a write tool reports no writable backend, "
         "before asking the user: if local writes are supported but no key is "
-        "held, call zotero_authorize_local_writes; otherwise web API "
+        "held, call zotero_authorize_local_writes (in another portal); "
+        "otherwise web API "
         "credentials are needed."
     )
 )
