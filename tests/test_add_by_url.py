@@ -792,6 +792,9 @@ class TestArxivAttachMode:
         mock_linked.assert_not_called()
         # Binary upload path is invoked
         assert fake_zot.attachment_both.call_count == 1
+        # Stored as "Author - Year - Title.pdf" from the new item, not arxiv_<id>.pdf.
+        files = fake_zot.attachment_both.call_args.args[0]
+        assert files[0][0] == "Smith and Jones - 2024 - Attention Is All You Need (Again).pdf"
 
 
 # ---------------------------------------------------------------------------

@@ -287,7 +287,38 @@ class TestTryPmc:
 
         monkeypatch.setattr(requests, "get", fake_get)
         result = _try_pmc("10.1234/test", dummy_ctx)
-        assert result == "https://pmc.ncbi.nlm.nih.gov/articles/PMC1234567/pdf/"
+        # Not in the open-access dataset: only the article page is left.
+        assert result == ["https://pmc.ncbi.nlm.nih.gov/articles/PMC1234567/pdf/"]
+
+    def test_pmc_open_data_first(self, monkeypatch, dummy_ctx):
+        """An article in PMC's AWS open-access dataset -> its PDF, newest
+        version first, before the article page (which bot-checks scripts)."""
+        listing = (
+            "<ListBucketResult><Contents><Key>PMC1234567.1/PMC1234567.1.pdf</Key></Contents>"
+            "<Contents><Key>PMC1234567.1/PMC1234567.1.json</Key></Contents>"
+            "<Contents><Key>PMC1234567.2/PMC1234567.2.pdf</Key></Contents>"
+            "<Contents><Key>PMC12345678.1/PMC12345678.1.pdf</Key></Contents>"
+            "</ListBucketResult>"
+        )
+        calls = []
+
+        class _Listing(_FakeHTTPResponse):
+            text = listing
+
+        def fake_get(url, params=None, **kwargs):
+            calls.append((url, params))
+            if "pmc-oa-opendata" in url:
+                return _Listing(200)
+            return _FakeHTTPResponse(200, json_data={"records": [{"pmcid": "PMC1234567"}]})
+
+        monkeypatch.setattr(requests, "get", fake_get)
+        result = _try_pmc("10.1234/test", dummy_ctx)
+        assert result == [
+            "https://pmc-oa-opendata.s3.amazonaws.com/PMC1234567.2/PMC1234567.2.pdf",
+            "https://pmc-oa-opendata.s3.amazonaws.com/PMC1234567.1/PMC1234567.1.pdf",
+            "https://pmc.ncbi.nlm.nih.gov/articles/PMC1234567/pdf/",
+        ]
+        assert calls[1][1] == {"list-type": "2", "prefix": "PMC1234567."}
 
     def test_pmc_no_pmcid(self, monkeypatch, dummy_ctx):
         """NCBI returns record without pmcid -> returns None."""

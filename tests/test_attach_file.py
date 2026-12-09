@@ -1216,3 +1216,98 @@ def test_upload_matching_a_linked_child_names_it(monkeypatch, dummy_ctx):
     result = server.attach_file(item_key="ITEM1", file_path="/Users/test/smith-2020.pdf", ctx=dummy_ctx)
     assert fake.created == [] and "None" not in result
     assert "already present" in result and "LINK0004" in result
+
+
+# ---------------------------------------------------------------------------
+# attach_file: open_access=True finds the PDF from the item's DOI
+# ---------------------------------------------------------------------------
+
+
+class _OaZot(FakeZoteroForAttach):
+    def __init__(self, data, children=()):
+        super().__init__()
+        self._data = data
+        self._kids = list(children)
+
+    def item(self, item_key, **kwargs):
+        return {"key": item_key, "data": {"key": item_key, **self._data}}
+
+    def children(self, item_key, **kwargs):
+        return list(self._kids) if kwargs.get("start", 0) == 0 else []
+
+
+class TestAttachOpenAccess:
+    @pytest.fixture
+    def calls(self, monkeypatch):
+        calls = []
+
+        def fake_try(write_zot, item_key, doi, ctx, **kw):
+            calls.append({"item_key": item_key, "doi": doi, **kw})
+            return "Attached open-access PDF from Unpaywall (ATCH0001)"
+
+        monkeypatch.setattr(_helpers, "_try_attach_oa_pdf", fake_try)
+        monkeypatch.setattr(
+            "zotero_mcp.tools.write._crossref_get", lambda *a, **k: (None, "offline")
+        )
+        return calls
+
+    def test_rejects_with_file_or_url(self, monkeypatch, dummy_ctx, calls):
+        _patch_write_client(monkeypatch, _OaZot({"itemType": "journalArticle"}))
+        result = server.attach_file(
+            item_key="ITEM1", url="https://example.org/a.pdf", open_access=True, ctx=dummy_ctx
+        )
+        assert "neither file_path nor url" in result
+        assert calls == []
+
+    def test_attaches_by_doi_field(self, monkeypatch, dummy_ctx, calls):
+        _patch_write_client(
+            monkeypatch,
+            _OaZot({"itemType": "journalArticle", "DOI": "https://doi.org/10.1000/XYZ.1", "pages": "1-10"}),
+        )
+        result = server.attach_file(item_key="ITEM1", open_access=True, ctx=dummy_ctx)
+        assert "Unpaywall" in result
+        assert calls[0]["doi"] == "10.1000/XYZ.1"
+        assert calls[0]["attach_mode"] == "required"
+        assert calls[0]["pages"] == "1-10"
+
+    def test_doi_from_extra(self, monkeypatch, dummy_ctx, calls):
+        _patch_write_client(
+            monkeypatch, _OaZot({"itemType": "report", "extra": "tex.ids: x\nDOI: 10.2000/abc"})
+        )
+        server.attach_file(item_key="ITEM1", open_access=True, ctx=dummy_ctx)
+        assert calls[0]["doi"] == "10.2000/abc"
+
+    def test_no_doi(self, monkeypatch, dummy_ctx, calls):
+        _patch_write_client(monkeypatch, _OaZot({"itemType": "journalArticle"}))
+        result = server.attach_file(item_key="ITEM1", open_access=True, ctx=dummy_ctx)
+        assert "has no DOI" in result
+        assert calls == []
+
+    def test_existing_pdf_is_left_alone(self, monkeypatch, dummy_ctx, calls):
+        pdf = {"key": "PDF1", "data": {"itemType": "attachment", "contentType": "application/pdf"}}
+        _patch_write_client(
+            monkeypatch, _OaZot({"itemType": "journalArticle", "DOI": "10.1000/x"}, [pdf])
+        )
+        result = server.attach_file(item_key="ITEM1", open_access=True, ctx=dummy_ctx)
+        assert "already has a PDF attachment (PDF1)" in result
+        assert calls == []
+
+    def test_trashed_pdf_does_not_count(self, monkeypatch, dummy_ctx, calls):
+        pdf = {"key": "PDF1", "data": {"itemType": "attachment", "contentType": "application/pdf", "deleted": 1}}
+        _patch_write_client(
+            monkeypatch, _OaZot({"itemType": "journalArticle", "DOI": "10.1000/x"}, [pdf])
+        )
+        server.attach_file(item_key="ITEM1", open_access=True, ctx=dummy_ctx)
+        assert len(calls) == 1
+
+    def test_none_found(self, monkeypatch, dummy_ctx):
+        def fail(*a, **k):
+            raise _helpers.OaPdfRequiredError("no open-access PDF found (tried Unpaywall, OpenAlex)")
+
+        monkeypatch.setattr(_helpers, "_try_attach_oa_pdf", fail)
+        monkeypatch.setattr(
+            "zotero_mcp.tools.write._crossref_get", lambda *a, **k: (None, "offline")
+        )
+        _patch_write_client(monkeypatch, _OaZot({"itemType": "journalArticle", "DOI": "10.1000/x"}))
+        result = server.attach_file(item_key="ITEM1", open_access=True, ctx=dummy_ctx)
+        assert result.startswith("No PDF attached to 'ITEM1'")

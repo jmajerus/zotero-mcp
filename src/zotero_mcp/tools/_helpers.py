@@ -8,6 +8,7 @@ import json
 import mimetypes
 import os
 import re
+import unicodedata
 import socket
 import tempfile
 import threading
@@ -1967,7 +1968,93 @@ def _guarded_pdf_get(pdf_url, ctx):
     return None
 
 
-def _download_and_attach_pdf(write_zot, item_key, pdf_url, doi, ctx, expected_pages=None):
+# Zotero.File.getValidFileName (chrome/content/zotero/xpcom/file.js), in order.
+_ZOTERO_FILENAME_STEPS = (
+    (re.compile(r'[/\\?*:|"<>]'), ""),
+    (re.compile(r"[\r\n\t]+"), " "),
+    (re.compile("[\u2000-\u200a]"), " "),
+    (re.compile("[\u200b-\u200e]"), ""),
+    (re.compile("[\u2028\u2029]"), " "),
+    # Zotero's class has no u flag, so its \ud800-\udfff matches every UTF-16
+    # surrogate: each character beyond U+FFFF goes, emoji included.
+    (re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff\U00010000-\U0010ffff]"), ""),
+)
+#: The ``truncate`` of Zotero's default rename template, on the title.
+_FILENAME_TITLE_MAX = 100
+
+
+def _zotero_valid_filename(name: str) -> str:
+    """Zotero.File.getValidFileName: what Zotero does to a name before saving."""
+    for pattern, repl in _ZOTERO_FILENAME_STEPS:
+        name = pattern.sub(repl, name)
+    name = unicodedata.normalize("NFC", name)
+    name = re.sub("[\u2068\u2069]", "", name)
+    return re.sub(r"^\.", "", name)
+
+
+def _parent_metadata_filename(item_data, ext="pdf") -> str | None:
+    """The name Zotero's "Rename File from Parent Metadata" gives, plus ``.<ext>``.
+
+    Zotero 7's default template, ``{{ firstCreator suffix=" - " }}{{ year
+    suffix=" - " }}{{ title truncate="100" }}``, rendered as Zotero renders
+    it (getFileBaseNameFromItem in attachments.js), so a PDF attached here
+    and one renamed in desktop Zotero agree. Each value is cut, then
+    trimmed; an empty one is left out with its suffix. The title keeps its
+    subtitle and is cut at exactly 100 UTF-16 units, as JavaScript counts. HTML tags are dropped
+    (Zotero.Utilities.cleanTags), then the characters getValidFileName
+    removes. firstCreator: the authors' last names, "A and B" for two, "A
+    et al." for three or more; editors and others only when there are no
+    authors. Year: the first four-digit run in ``date``. None when nothing
+    is left, so the caller keeps its own name (Zotero would give "_").
+    """
+    data = item_data or {}
+
+    def surname(c):
+        return str(c.get("lastName") or c.get("name") or "").strip()
+
+    creators = [c for c in data.get("creators") or [] if isinstance(c, dict)]
+    people = [c for c in creators if c.get("creatorType") == "author"] or creators
+    names = [n for n in (surname(c) for c in people) if n]
+    if len(names) >= 3:
+        creator = f"{names[0]} et al."
+    elif len(names) == 2:
+        creator = f"{names[0]} and {names[1]}"
+    else:
+        creator = names[0] if names else ""
+
+    # Zotero.Date.strToDate finds the year with \b...\b in JS, where \b and
+    # digits are ASCII-only: "Spring2020" and "2020a" give no year there.
+    year_match = re.search(r"(?<![0-9A-Za-z_])([0-9]{4})(?![0-9A-Za-z_])",
+                           str(data.get("date") or ""))
+    year = year_match.group(1) if year_match and year_match.group(1) != "0000" else ""
+
+    # JavaScript's substring counts UTF-16 units. A pair it splits leaves a
+    # lone surrogate, which getValidFileName deletes; "ignore" drops it too.
+    title = (
+        str(data.get("title") or "").encode("utf-16-le")[: 2 * _FILENAME_TITLE_MAX]
+        .decode("utf-16-le", "ignore").strip()
+    )
+
+    # Each value's " - " suffix only when a value follows: with no title,
+    # Zotero's template would leave a dangling " - " (the one deviation).
+    # Nothing is trimmed after this, as in Zotero.
+    rendered = " - ".join(v for v in (creator, year, title) if v)
+    stem = _zotero_valid_filename(re.sub(r"<[^>]+>", "", rendered))
+    if not stem:
+        return None
+    return f"{stem}.{ext}"
+
+
+def _pdf_filename(filename) -> str | None:
+    """A caller's file name reduced to a base name ending in ``.pdf``, or None."""
+    name = os.path.basename(str(filename or "").strip())
+    if not name:
+        return None
+    return name if name.lower().endswith(".pdf") else f"{name}.pdf"
+
+
+def _download_and_attach_pdf(write_zot, item_key, pdf_url, doi, ctx, expected_pages=None,
+                             filename=None):
     """Download a PDF from a URL and attach it to a Zotero item.
 
     The URL is fetched through ``_guarded_pdf_get`` (SSRF guard + manual
@@ -1982,6 +2069,8 @@ def _download_and_attach_pdf(write_zot, item_key, pdf_url, doi, ctx, expected_pa
     is not configured, otherwise something like ``" (uploaded to WebDAV
     as <key>.zip)"`` or a warning if the PUT failed). Returns ``None``
     on failure so callers can branch with ``if suffix is not None``.
+
+    ``filename`` names the stored file; without one it is the DOI's.
     """
     try:
         pdf_resp = _guarded_pdf_get(pdf_url, ctx)
@@ -1995,7 +2084,7 @@ def _download_and_attach_pdf(write_zot, item_key, pdf_url, doi, ctx, expected_pa
             return None
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            filename = f"{doi.replace('/', '_')}.pdf"
+            filename = _pdf_filename(filename) or f"{doi.replace('/', '_')}.pdf"
             filepath = os.path.join(tmpdir, filename)
             _stream_pdf_download(pdf_resp, filepath)
 
@@ -2574,6 +2663,30 @@ def _try_semantic_scholar(doi, ctx):
         return None
 
 
+_PMC_OPEN_DATA = "https://pmc-oa-opendata.s3.amazonaws.com/"
+
+
+def _pmc_open_data_pdfs(pmcid, ctx):
+    """PDF URLs for ``pmcid`` in PMC's open-access dataset on AWS, newest
+    version first; empty when the article isn't in the open-access subset."""
+    try:
+        resp = requests.get(
+            _PMC_OPEN_DATA,
+            params={"list-type": "2", "prefix": f"{pmcid}."},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return []
+        keys = re.findall(
+            rf"<Key>({re.escape(pmcid)}\.(\d+)/[^<]+\.pdf)</Key>", resp.text
+        )
+    except Exception as e:
+        ctx.info(f"PMC open data lookup failed: {e}")
+        return []
+    keys.sort(key=lambda k: int(k[1]), reverse=True)
+    return [_PMC_OPEN_DATA + key for key, _version in keys]
+
+
 def _try_pmc(doi, ctx):
     """Try PubMed Central for a free PDF via DOI-to-PMCID conversion."""
     try:
@@ -2595,7 +2708,13 @@ def _try_pmc(doi, ctx):
             return None
 
         ctx.info(f"PMC: found PMCID {pmcid}")
-        return f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/pdf/"
+        # PMC's article pages now answer scripted requests with a browser
+        # check, not the PDF. Its open-access subset is also published on
+        # AWS (the PMC Article Datasets, bucket pmc-oa-opendata), which
+        # serves the PDF itself; try that first, then the article page.
+        return _pmc_open_data_pdfs(pmcid, ctx) + [
+            f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/pdf/"
+        ]
 
     except Exception as e:
         ctx.info(f"PMC lookup failed: {e}")
@@ -2612,7 +2731,8 @@ class OaPdfRequiredError(Exception):
 
 
 def _try_attach_oa_pdf(write_zot, item_key, doi, ctx, crossref_metadata=None,
-                       attach_mode="auto", page_pdf_url=None, pages=None):
+                       attach_mode="auto", page_pdf_url=None, pages=None,
+                       filename=None):
     """Attempt to find and attach an open-access PDF for a DOI.
 
     attach_mode: 'auto' downloads and uploads the first working OA PDF;
@@ -2631,6 +2751,9 @@ def _try_attach_oa_pdf(write_zot, item_key, doi, ctx, crossref_metadata=None,
     Falls back to CrossRef's ``page``. When either gives a page range, a
     download with well under that many pages is taken for a preview and the
     cascade moves on to the next source.
+
+    filename: the stored file's name, usually ``_parent_metadata_filename``
+    of the item; the DOI's when None.
     """
     if attach_mode == "none":
         return "skipped (attach_mode=none)"
@@ -2691,7 +2814,7 @@ def _try_attach_oa_pdf(write_zot, item_key, doi, ctx, crossref_metadata=None,
                 else:  # "auto" or "required" — try download only
                     webdav_suffix = _download_and_attach_pdf(
                         write_zot, item_key, pdf_url, doi, ctx,
-                        expected_pages=expected_pages,
+                        expected_pages=expected_pages, filename=filename,
                     )
                     if webdav_suffix is not None:
                         return f"PDF attached (source: {source_name}){webdav_suffix}"
