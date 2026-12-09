@@ -2897,7 +2897,8 @@ def _add_by_arxiv(arxiv_id, collections, tags, write_zot, ctx, attach_mode="auto
             pdf_resp = requests.get(pdf_url, timeout=30, stream=True)
             pdf_resp.raise_for_status()
             with tempfile.TemporaryDirectory() as tmpdir:
-                filename = f"arxiv_{arxiv_id.replace('/', '_')}.pdf"
+                filename = (_helpers._parent_metadata_filename(template)
+                            or f"arxiv_{arxiv_id.replace('/', '_')}.pdf")
                 filepath = os.path.join(tmpdir, filename)
                 _helpers._stream_pdf_download(pdf_resp, filepath)
                 webdav_suffix = _helpers._webdav_first_attach(
@@ -5230,7 +5231,8 @@ def _attach_linked_file(write_zot, item_key, display_name, file_path, ctx):
         "find the item's open-access PDF from its DOI, through the sources "
         "zotero_add_item uses (Unpaywall, OpenAlex, arXiv, Semantic Scholar, "
         "PubMed Central), and attach it; for an item already in the library "
-        "with no PDF. Does nothing when the item already has a PDF."
+        "with no PDF. Does nothing when the item already has a PDF. Stored "
+        "as filename, or 'Author - Year - Title.pdf'."
     ),
 )
 @with_zotero_api_lock
@@ -5277,12 +5279,12 @@ def attach_file(
                 f"regular item — attachments must go on the parent item.{hint}"
             )
 
-        if open_access:
-            return _attach_open_access(write_zot, item_key, item_data, ctx)
-
         if filename:
             # Strip any path components from a caller-supplied name.
             filename = os.path.basename(filename.strip())
+
+        if open_access:
+            return _attach_open_access(write_zot, item_key, item_data, ctx, filename)
 
         if file_path:
             try:
@@ -5344,11 +5346,12 @@ def _existing_pdf_key(write_zot, item_key):
     return None
 
 
-def _attach_open_access(write_zot, item_key, item_data, ctx):
+def _attach_open_access(write_zot, item_key, item_data, ctx, filename=None):
     """Find and attach an open-access PDF for an existing item, by its DOI.
 
     The same cascade zotero_add_item runs for a new item, so an item filed
-    without a PDF (or before one was free) can get one later.
+    without a PDF (or before one was free) can get one later. The file is
+    stored as ``filename`` when given, else named from the item's record.
     """
     doi = _item_doi(item_data)
     if not doi:
@@ -5369,6 +5372,8 @@ def _attach_open_access(write_zot, item_key, item_data, ctx):
         status = _helpers._try_attach_oa_pdf(
             write_zot, item_key, doi, ctx, crossref_metadata=crossref_metadata,
             attach_mode="required", pages=item_data.get("pages"),
+            filename=(_helpers._pdf_filename(filename)
+                      or _helpers._parent_metadata_filename(item_data)),
         )
     except _helpers.OaPdfRequiredError as e:
         return f"No PDF attached to '{item_key}' (DOI {doi}): {e}"
@@ -5846,6 +5851,7 @@ def _create_and_attach_batch(
                         attach_mode=attach_mode,
                         page_pdf_url=(page_pdf_by_doi or {}).get(doi),
                         pages=item_data.get("pages"),
+                        filename=_helpers._parent_metadata_filename(item_data),
                     )
                 except _helpers.OaPdfRequiredError as e:
                     error = (
